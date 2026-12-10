@@ -79,6 +79,26 @@ function clearHighlights(root: HTMLElement): void {
 	});
 }
 
+// The hidden items each ellipsis stands for, and the query each item shown by a click on one was hidden by: it stays
+// shown while that query does.
+const runItems = new WeakMap<HTMLElement, HTMLElement[]>();
+const revealedFor = new WeakMap<Element, string>();
+const revealed = (el: Element, q: string): boolean => revealedFor.get(el) === q;
+
+// Shows the items a reading-mode ellipsis stands for, all through, in place; the rest stays filtered.
+export function revealRun(dot: HTMLElement, query: string): void {
+	const q = query.trim().toLowerCase();
+	for (const item of runItems.get(dot) ?? []) {
+		for (const el of [item, ...Array.from(item.querySelectorAll<HTMLElement>('li, tr, .markdown-preview-section > div'))]) {
+			revealedFor.set(el, q);
+			el.classList.remove('pf-no-match', 'pf-passthrough');
+			if (el.tagName === 'LI') restoreOwnContent(el);
+		}
+		item.querySelectorAll('.pf-ellipsis').forEach(e => e.remove());
+	}
+	dot.remove();
+}
+
 // Collapse each run of consecutive hidden items into one clickable ellipsis.
 // A <div> (not <li>) is used inside lists so ordered-list numbering is
 // unaffected and it carries no bullet marker.
@@ -89,6 +109,7 @@ function insertEllipsisRuns(container: HTMLElement, items: HTMLElement[]): void 
 			let end = i;
 			while (end < items.length && items[end]!.classList.contains('pf-no-match')) end++;
 			const dot = createDiv({ cls: 'pf-ellipsis', text: '···' });
+			runItems.set(dot, items.slice(i, end));
 			if (end < items.length) container.insertBefore(dot, items[end]!);
 			else container.appendChild(dot);
 			i = end;
@@ -166,7 +187,9 @@ function mergeAdjacentEllipses(section: HTMLElement): void {
 			if (listDepth(e) < listDepth(keep)) keep = e;
 		}
 		for (const e of run) {
-			if (e !== keep) e.remove();
+			if (e === keep) continue;
+			runItems.set(keep, [...runItems.get(keep) ?? [], ...runItems.get(e) ?? []]);
+			e.remove();
 		}
 	}
 }
@@ -232,7 +255,7 @@ function filterList(list: HTMLElement, q: string, exclude: boolean): boolean {
 	let anyKept = false;
 	for (const li of items) {
 		const ownMatch = queryMatches(liOwnText(li), q, (kind) => liTaskMatch(li, kind));
-		const keepOwn = exclude ? !ownMatch : ownMatch;
+		const keepOwn = (exclude ? !ownMatch : ownMatch) || revealed(li, q);
 		const nestedLists = Array.from(li.children).filter(
 			c => c.tagName === 'UL' || c.tagName === 'OL',
 		) as HTMLElement[];
@@ -273,7 +296,7 @@ export function filterTable(table: HTMLElement, q: string, exclude: boolean, hig
 	let anyKept = headerMatch;
 	table.querySelectorAll<HTMLElement>('tbody > tr').forEach(tr => {
 		const matches = queryMatches(tr.textContent ?? '', q);
-		const keep = headerMatch || (exclude ? !matches : matches);
+		const keep = headerMatch || (exclude ? !matches : matches) || revealed(tr, q);
 		tr.classList.toggle('pf-no-match', !keep);
 		if (keep) anyKept = true;
 		if (keep && !exclude && highlight) highlightTextNodes(tr, q);
@@ -342,18 +365,18 @@ export function applyBlockFilter(
 		if (embed) {
 			const inner = embed.querySelector<HTMLElement>('.markdown-preview-section');
 			const kept = inner ? applyBlockFilter(inner, q, opts) : true;
-			el.classList.toggle('pf-no-match', !kept);
+			el.classList.toggle('pf-no-match', !kept && !revealed(el, q));
 		} else if (el.classList.contains('el-ul') || el.classList.contains('el-ol')) {
 			// List blocks filter per-item to match Live Preview's line granularity.
 			const list = el.querySelector<HTMLElement>('ul, ol');
 			const anyKept = list ? filterList(list, q, opts.exclude ?? false) : false;
-			el.classList.toggle('pf-no-match', !anyKept);
+			el.classList.toggle('pf-no-match', !anyKept && !revealed(el, q));
 		} else if (el.querySelector('table')) {
 			const anyKept = filterTable(el.querySelector('table')!, q, opts.exclude ?? false);
-			el.classList.toggle('pf-no-match', !anyKept);
+			el.classList.toggle('pf-no-match', !anyKept && !revealed(el, q));
 		} else {
 			const matches = queryMatches(el.textContent ?? '', q);
-			const keep = opts.exclude ? !matches : matches;
+			const keep = (opts.exclude ? !matches : matches) || revealed(el, q);
 			el.classList.toggle('pf-no-match', !keep);
 			if (keep && !opts.exclude) highlightTextNodes(el, q);
 		}

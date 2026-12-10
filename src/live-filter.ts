@@ -14,7 +14,7 @@
 // reading-mode block filter on each embed's rendered content.
 
 import { App, EventRef, MarkdownView, TFile, editorLivePreviewField } from 'obsidian';
-import { EditorState, Extension, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state';
+import { EditorState, Extension, RangeSet, RangeSetBuilder, RangeValue, StateEffect, StateField } from '@codemirror/state';
 import {
 	Decoration,
 	DecorationSet,
@@ -26,7 +26,7 @@ import {
 	ViewUpdate,
 	WidgetType,
 } from '@codemirror/view';
-import { applyBlockFilter, clearBlockFilter, clearTableFilter, filterTable } from './dom-filter';
+import { applyBlockFilter, clearBlockFilter, clearTableFilter, filterTable, revealRun } from './dom-filter';
 import { matchRanges, queryMatches, taskLineMatches } from './matcher';
 
 // Dispatch this to a CM editor to set the active filter query ('' = no filter).
@@ -57,8 +57,8 @@ class EllipsisWidget extends WidgetType {
 		return createDiv({ cls: 'cm-pf-ellipsis', text: '···' });
 	}
 
-	// Let clicks fall through to the plugin's viewEl listener (which clears the
-	// query) instead of being treated as editor interaction.
+	// Let clicks fall through to the plugin's viewEl listener (which shows the
+	// run behind it) instead of being treated as editor interaction.
 	ignoreEvent(): boolean {
 		return true;
 	}
@@ -129,6 +129,41 @@ const focusedField = StateField.define<boolean>({
 });
 
 // Returns 1–6 for lines starting with that many `#`, 0 otherwise.
+// The hidden runs shown by a click on their ellipsis: they stay shown, following
+// edits, until the query or exclude mode changes.
+const revealRange = StateEffect.define<{ from: number; to: number }>();
+class Revealed extends RangeValue {}
+const revealedField = StateField.define<RangeSet<Revealed>>({
+	create: () => RangeSet.empty,
+	update(value, tr) {
+		const changed = tr.effects.some((e) =>
+			(e.is(setFilterQuery) && e.value !== tr.startState.field(queryField)) ||
+			(e.is(setExcludeMode) && e.value !== tr.startState.field(excludeField)),
+		);
+		if (changed) return RangeSet.empty;
+		value = value.map(tr.changes);
+		for (const e of tr.effects) if (e.is(revealRange)) value = value.update({ add: [new Revealed().range(e.value.from, e.value.to)] });
+		return value;
+	},
+});
+
+// Shows, in place, the hidden run behind a clicked ellipsis — a reading-mode one
+// or the editor's — while the rest stays filtered.
+export function revealEllipsis(dot: HTMLElement, query: string): void {
+	if (dot.classList.contains('pf-ellipsis')) return revealRun(dot, query);
+	const view = EditorView.findFromDOM(dot);
+	if (!view) return;
+	const doc = view.state.doc;
+	const hidden = new Set<number>();
+	view.state.field(decoField).between(0, doc.length, (from, _to, deco) => {
+		if (deco === hiddenLine) hidden.add(doc.lineAt(from).number);
+	});
+	const first = doc.lineAt(view.posAtDOM(dot)).number;
+	let last = first;
+	while (hidden.has(last + 1)) last++;
+	view.dispatch({ effects: revealRange.of({ from: doc.line(first).from, to: doc.line(last).to }) });
+}
+
 function getHeaderLevel(text: string): number {
 	const m = text.match(/^(#{1,6}) /);
 	return m ? m[1]!.length : 0;
@@ -147,6 +182,9 @@ function buildDecorations(state: EditorState): DecorationSet {
 	// you can press Enter and edit a new (not-yet-matching) paragraph in place.
 	// The line collapses again once the cursor leaves it, or the editor loses focus.
 	const cursorLines = new Set<number>();
+	state.field(revealedField).between(0, doc.length, (from, to) => {
+		for (let n = doc.lineAt(from).number; n <= doc.lineAt(to).number; n++) cursorLines.add(n);
+	});
 	if (state.field(focusedField)) for (const range of state.selection.ranges) {
 		const first = doc.lineAt(range.from).number;
 		const last = doc.lineAt(range.to).number;
@@ -230,7 +268,7 @@ const decoField = StateField.define<DecorationSet>({
 	create: (state) => buildDecorations(state),
 	update(value, tr) {
 		const filterChanged = tr.effects.some(
-			(e) => e.is(setFilterQuery) || e.is(setPreserveStructure) || e.is(setShowEllipses) || e.is(setExcludeMode) || e.is(setFocused),
+			(e) => e.is(setFilterQuery) || e.is(setPreserveStructure) || e.is(setShowEllipses) || e.is(setExcludeMode) || e.is(setFocused) || e.is(revealRange),
 		);
 		// Recompute on selection moves too, so the cursor's line stays exempt.
 		const modeChanged = tr.startState.field(editorLivePreviewField, false) !== tr.state.field(editorLivePreviewField, false);
@@ -474,5 +512,5 @@ class TableFilter implements PluginValue {
 
 // Build the editor extension. Needs App for resolving/reading embedded files.
 export function createLiveFilter(app: App): Extension {
-	return [queryField, preserveStructureField, showEllipsesField, excludeField, focusedField, EditorView.focusChangeEffect.of((_state, focusing) => setFocused.of(focusing)), decoField, ViewPlugin.define((view) => new EmbedFilter(view, app)), ViewPlugin.define((view) => new TableFilter(view))];
+	return [queryField, preserveStructureField, showEllipsesField, excludeField, focusedField, revealedField, EditorView.focusChangeEffect.of((_state, focusing) => setFocused.of(focusing)), decoField, ViewPlugin.define((view) => new EmbedFilter(view, app)), ViewPlugin.define((view) => new TableFilter(view))];
 }

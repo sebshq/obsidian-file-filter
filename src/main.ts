@@ -4,7 +4,7 @@
 import { queryMatches } from './matcher';
 import { Keymap, MarkdownView, Plugin, TFolder, View, WorkspaceLeaf, setIcon } from 'obsidian';
 import { EditorView } from '@codemirror/view';
-import { createLiveFilter, setExcludeMode, setFilterQuery, setPreserveStructure, setShowEllipses } from './live-filter';
+import { createLiveFilter, revealEllipsis, setExcludeMode, setFilterQuery, setPreserveStructure, setShowEllipses } from './live-filter';
 import { applyBlockFilter, clearBlockFilter } from './dom-filter';
 import { DEFAULT_SETTINGS, FileFilterSettings, FileFilterSettingTab } from './settings';
 
@@ -831,10 +831,7 @@ export default class FileFilterPlugin extends Plugin {
 
 		clearBtn.addEventListener('click', deactivate);
 
-		let previousQuery = '';
-
 		searchInput.addEventListener('input', () => {
-			previousQuery = ''; // user typed manually — forget ellipsis-click undo state
 			// A leading '-' is consumed and flips include/exclude mode.
 			if (searchInput.value.startsWith('-')) {
 				searchInput.value = searchInput.value.slice(1);
@@ -855,18 +852,9 @@ export default class FileFilterPlugin extends Plugin {
 				scheduleCurrentFilter();
 				return;
 			}
-			// Restore query after an ellipsis-click clear (only when input is empty)
-			if ((e.metaKey || e.ctrlKey) && e.key === 'z' && previousQuery && searchInput.value === '') {
-				e.preventDefault();
-				searchInput.value = previousQuery;
-				state.query = previousQuery;
-				previousQuery = '';
-				scheduleCurrentFilter();
-				searchInput.select();
-			}
 		});
 
-		// Click an ellipsis → clear the query; Ctrl/Cmd+Z restores it.
+		// Click an ellipsis → show the hidden run behind it, the rest staying filtered.
 		// Handles both the reading-mode ellipsis and the CM6 block-widget one.
 		// A plain listener (not registerDomEvent) so destroy() can remove it when
 		// the view closes, instead of accumulating registrations until unload.
@@ -875,17 +863,20 @@ export default class FileFilterPlugin extends Plugin {
 			if (!target.classList.contains('pf-ellipsis') && !target.classList.contains('cm-pf-ellipsis')) return;
 			e.preventDefault();
 			e.stopPropagation();
-			previousQuery = searchInput.value;
-			searchInput.value = '';
-			state.query = '';
-			scheduleCurrentFilter();
-			searchInput.focus();
+			revealEllipsis(target, state.query);
+		};
+		// Nor does it put the cursor in the note, whose line would show too.
+		const onViewMouseDown = (e: MouseEvent) => {
+			const target = e.target as HTMLElement;
+			if (target.classList.contains('pf-ellipsis') || target.classList.contains('cm-pf-ellipsis')) e.preventDefault();
 		};
 		viewEl.addEventListener('click', onViewClick);
+		viewEl.addEventListener('mousedown', onViewMouseDown);
 
 		const destroy = () => {
 			deactivate();
 			viewEl.removeEventListener('click', onViewClick);
+			viewEl.removeEventListener('mousedown', onViewMouseDown);
 			searchBtn.remove();
 			searchContainer.remove();
 		};
